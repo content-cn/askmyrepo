@@ -1,0 +1,9 @@
+google-genai
+httpx2
+pydantic
+python-dotenv
+numpy
+torch
+sentence-transformers
+jupyterlab
+ruff
