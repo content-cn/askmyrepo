@@ -7,3 +7,4 @@ torch
 sentence-transformers
 jupyterlab
 ruff
+pinecone

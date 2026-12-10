@@ -9,6 +9,7 @@ dependencies = [
     "httpx2>=2.18.1",
     "jupyterlab>=4.6.7",
     "numpy>=2.5.5",
+    "pinecone>=10.3.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
     "ruff>=0.17.6",
