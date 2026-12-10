@@ -1,19 +1,53 @@
 # answer.py
-"""Version one's answer: question in, passages out, an answer with the file and line under it."""
+"""The answer contract: every claim carries its source, or the answer is a refusal."""
 
-from askmyrepo_project.llm import Message, ModelClient
+from pydantic import BaseModel, Field, ValidationError
+
+from askmyrepo_project.llm import Message, ModelClient, Usage
 from askmyrepo_project.vector_index import Hit
 
 SYSTEM_PROMPT = """You answer questions about a codebase (ShopLite and its warehouse service).
-Use only the numbered passages you are given. After each statement, give the number of the
-passage it comes from in square brackets, for example [2]. Keep the answer short."""
+Use only the numbered passages you are given; never use what you know from elsewhere.
+- If the passages answer the question: set answered to true and give one claim per fact, each
+  with the number of the passage that supports it. Keep claims short and specific.
+- If they don't: set answered to false, give no claims, and say in refusal what is missing.
+  Don't guess, and don't describe something similar instead."""
 
 
-# Number each passage, e.g. [1], [2], so the answer can point at it.
+class Claim(BaseModel):
+    """One fact in the answer, and the passage it comes from."""
+
+    statement: str = Field(description="One fact, in one sentence.")
+    passage: int = Field(
+        description="The number of the passage that supports the fact."
+    )
+
+
+class Answer(BaseModel):
+    """The fixed shape every answer must have."""
+
+    answered: bool = Field(
+        description="True only if the passages answer the question."
+    )
+    claims: list[Claim] = Field(
+        description="The facts, each with its passage. Empty if not answered."
+    )
+    refusal: str = Field(
+        description="If not answered: what the passages don't cover. Else empty."
+    )
+
+
+class ContractBroken(Exception):
+    """The model's reply doesn't keep the answer contract."""
+
+
+# Number each passage, e.g. [1], [2], and say which version it is from.
 def label_passages(hits: list[Hit]) -> str:
-    """Number each passage and say where it comes from, so the answer can point at it."""
+    """Number each passage and say where it comes from, so a claim can point at it."""
     return "\n\n".join(
-        f"[{n}] {hit.location}\n{hit.text}"
+        f"[{n}] {hit.location}"
+        + (f" (version {hit.version})" if hit.version else "")
+        + f"\n{hit.text}"
         for n, hit in enumerate(hits, start=1)
     )
 
@@ -27,24 +61,84 @@ def build_prompt(question: str, hits: list[Hit]) -> str:
     )
 
 
-# Ask Gemini once to answer from the passages (no tools, no loop).
+# Check the rules JSON can't: sourced claims that point at real passages, or a clean refusal.
+def check_contract(answer: Answer, passage_count: int) -> None:
+    """Raise ContractBroken unless the answer is either sourced claims or a refusal."""
+    if answer.answered:
+        if not answer.claims:
+            raise ContractBroken("answered, but with no claims")
+        for claim in answer.claims:
+            if not 1 <= claim.passage <= passage_count:
+                raise ContractBroken(
+                    f"claim cites passage {claim.passage}, "
+                    f"but there are {passage_count}"
+                )
+    elif answer.claims or not answer.refusal.strip():
+        raise ContractBroken(
+            "a refusal must have no claims and say what is missing"
+        )
+
+
+# Read the model's reply into an Answer, then check the contract.
+def parse_answer(text: str, passage_count: int) -> Answer:
+    """Read the model's JSON into an Answer and check the contract."""
+    try:
+        answer = Answer.model_validate_json(text)
+    except ValidationError as exc:
+        raise ContractBroken(
+            f"not an Answer: {exc.errors()[0]['msg']}"
+        ) from exc
+    check_contract(answer, passage_count)
+    return answer
+
+
+# Ask Gemini once for an Answer in the fixed shape (no tools, no loop).
 def answer_question(
     client: ModelClient, question: str, hits: list[Hit]
-) -> str:
-    """Ask the model to answer from the passages."""
+) -> tuple[Answer, Usage]:
+    """Ask the model for an Answer from these passages; returns it and the tokens used."""
     reply = client.reply(
         SYSTEM_PROMPT,
         [Message(role="user", text=build_prompt(question, hits))],
         tools=[],
+        output_schema=Answer,
     )
-    return reply.text.strip()
+    return parse_answer(reply.text, len(hits)), reply.usage
 
 
-# List where each numbered passage came from, to print under the answer.
+# A path and line an editor can open; an older version isn't on disk.
+def link(hit: Hit) -> str:
+    """A path and line an editor can open, e.g. ../shoplite/shoplite/services/stock.py:43."""
+    if not hit.latest:
+        return (
+            f"{hit.repo}/{hit.path}:{hit.start_line}"
+            f" (version {hit.version}, not on disk)"
+        )
+    return f"../{hit.repo}/{hit.path}:{hit.start_line}"
+
+
+# Print each claim with the file and lines under it, or the refusal.
+def render(answer: Answer, hits: list[Hit]) -> str:
+    """Each claim with the file and lines under it, or the refusal."""
+    if not answer.answered:
+        return f"Not in the code I searched: {answer.refusal}"
+    lines = []
+    for claim in answer.claims:
+        hit = hits[claim.passage - 1]
+        symbol = f", {hit.symbol}" if hit.symbol else ""
+        lines.append(
+            f"- {claim.statement}\n    {link(hit)}  (lines {hit.start_line}-"
+            f"{hit.end_line}{symbol})"
+        )
+    return "\n".join(lines)
+
+
+# List where each numbered passage came from (all of them, cited or not).
 def render_sources(hits: list[Hit]) -> str:
-    """The file and lines of every passage, printed under the answer."""
+    """The file and lines of every passage that was given to the model."""
     return "\n".join(
         f"[{n}] {hit.location}"
         + (f"  ({hit.symbol})" if hit.symbol else "")
+        + (f"  [version {hit.version}]" if hit.version else "")
         for n, hit in enumerate(hits, start=1)
     )

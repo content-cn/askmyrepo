@@ -40,14 +40,14 @@ The corpus now holds ShopLite 2.0 and 1.1 and the warehouse 1.0: 119 files and 5
 
 | Measure | Result |
 |---|---|
-| Index | 514 chunks, embedded in 425.7 s, uploaded in 9.3 s |
-| Recall at 5 (30 answerable questions) | right file 26/30; answer in a passage 21/30; 4,347 characters sent on average |
-| Recall at 5, meaning and keyword (BM25) fused by rank | right file 23/30; answer in a passage 20/30; 5,052 characters |
+| Index | 514 chunks, embedded in 429.0 s, uploaded in 7.9 s |
+| Recall at 5 (30 answerable questions) | right file 26/30; answer in a passage 21/30; 4,328 characters sent on average |
+| Recall at 5, meaning and keyword (BM25) fused by rank | right file 23/30; answer in a passage 20/30; 4,905 characters |
 | Refusal rate (no-answer questions refused) | 10/10 |
 | Answer rate (answerable questions answered) | 22/30 |
 | Broken contracts | 0 |
 | Answers that cite an older version (contract kept, maybe not current) | 9 |
-| Cost of the 40 answers | about $0.025 (40 Gemini calls); a rerun costs nothing, the replies are saved in `runs/cache` |
+| Cost of the 40 answers | $0.025 (40 Gemini calls); a rerun costs nothing, the replies are saved in `runs/cache` |
 
 **A missing function:** `reserve_stock_for_cart()` is in no file of the corpus. Version one answered about `reserve_for_order` instead; with the contract, the answer is a refusal.
 

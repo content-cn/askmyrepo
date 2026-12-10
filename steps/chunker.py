@@ -39,23 +39,36 @@ class Chunk:
     commit: str
     # what is embedded and shown: a short header, then the lines
     text: str
+    version: str = ""  # the release, e.g. "2.0"
+    # from the newest version of its repository
+    latest: bool = True
 
-    # Build the chunk's unique name: repo:path:start-end.
+    # Build the chunk's unique name: repo@version:path:start-end. The same
+    # file at two versions must not overwrite each other in the index.
     @property
     def id(self) -> str:
-        """A unique id for the vector store, e.g. shoplite:shoplite/utils/ids.py:1-20."""
-        return f"{self.repo}:{self.path}:{self.start_line}-{self.end_line}"
+        """A unique id for the vector store, e.g. shoplite@2.0:shoplite/utils/ids.py:18-20."""
+        return f"{self.repo}@{self.version}:{self.path}:{self.start_line}-{self.end_line}"
+
+    # Every folder the file sits in, so a search can later be limited to one.
+    @property
+    def folders(self) -> list[str]:
+        """Every folder the file sits in, e.g. ["shoplite", "shoplite/services"]."""
+        parts = self.path.split("/")[:-1]
+        return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
 
     # Return the chunk's fields as a dict, to save next to its vector.
     def metadata(self) -> dict:
-        """Everything except the id, for storing next to the vector."""
-        return asdict(self)
+        """Everything except the id, for storing next to the vector (folders for filtering)."""
+        return {**asdict(self), "folders": self.folders}
 
 
-# Write the lines at the top of a chunk: its file, its symbol and the imports.
+# Write the lines at the top of a chunk: its file (and version), its
+# symbol and the imports.
 def header(file: CorpusFile, symbol: str, imports: str = "") -> str:
     """The context that travels with a chunk: its file, its symbol and the file's imports."""
-    lines = [f"# File: {file.repo}/{file.path}"]
+    version = f" (version {file.version})" if file.version else ""
+    lines = [f"# File: {file.repo}/{file.path}{version}"]
     if symbol:
         lines.append(f"# Symbol: {symbol}")
     if imports:
@@ -83,6 +96,8 @@ def make_chunk(
         end,
         file.commit,
         header(file, symbol, imports) + body,
+        file.version,
+        file.latest,
     )
 
 

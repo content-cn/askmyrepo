@@ -3,7 +3,7 @@
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from pinecone import Pinecone, ServerlessSpec
 from pinecone.exceptions import NotFoundException
@@ -116,6 +116,9 @@ class Hit:
     end_line: int
     commit: str
     text: str
+    version: str = ""  # the release the passage comes from, e.g. "2.0"
+    # False for an older release (not the code on disk)
+    latest: bool = True
 
     # Where the passage is, e.g. path/to/file.py:43-53.
     @property
@@ -123,16 +126,29 @@ class Hit:
         """Where the passage is, e.g. shoplite/shoplite/services/stock.py:43-53."""
         return f"{self.repo}/{self.path}:{self.start_line}-{self.end_line}"
 
+    # The same id as the chunk it came from.
+    @property
+    def id(self) -> str:
+        """The same id as the chunk it came from, e.g. shoplite@2.0:shoplite/utils/ids.py:18-20."""
+        return f"{self.repo}@{self.version}:{self.path}:{self.start_line}-{self.end_line}"
+
 
 # Embed the question and return the closest passages, best first.
 def search_by_meaning(
-    index, question: str, namespace: str, top_k: int = 5
+    index,
+    question: str,
+    namespace: str,
+    top_k: int = 5,
+    metadata_filter: dict | None = None,
 ) -> list[Hit]:
-    """The top_k passages closest in meaning to the question, best first."""
+    """The top_k passages closest in meaning to the question, best first. metadata_filter, in
+    Pinecone's filter language (see search.pinecone_filter), narrows them first.
+    """
     result = index.query(
         vector=embed_question(question),
         top_k=top_k,
         namespace=namespace,
+        filter=metadata_filter,
         include_metadata=True,
     )
     return [
@@ -143,8 +159,12 @@ def search_by_meaning(
 
 # Turn one Pinecone match into a Hit.
 def to_hit(score: float, metadata: dict) -> Hit:
-    """Build a Hit; Pinecone returns stored numbers as floats, so line numbers become ints again."""
-    fields = dict(metadata)
-    fields["start_line"] = int(fields["start_line"])
-    fields["end_line"] = int(fields["end_line"])
-    return Hit(score=score, **fields)
+    """Build a Hit; Pinecone returns stored numbers as floats, so line numbers become ints again.
+    Fields a Hit doesn't have (e.g. folders) are skipped; vectors stored before versions existed
+    have no version, so they read as version "" and latest.
+    """
+    known = {field.name for field in fields(Hit)}
+    values = {key: value for key, value in metadata.items() if key in known}
+    values["start_line"] = int(values["start_line"])
+    values["end_line"] = int(values["end_line"])
+    return Hit(score=score, **values)
