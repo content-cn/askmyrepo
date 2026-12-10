@@ -5,7 +5,7 @@ import argparse
 import time
 from pathlib import Path
 
-from askmyrepo_project import baseline, evaluate, vector_index
+from askmyrepo_project import answer, baseline, evaluate, vector_index
 from askmyrepo_project.chunker import chunk_files
 from askmyrepo_project.config import (
     API_KEY,
@@ -115,6 +115,19 @@ def run_search(args) -> None:
         )
 
 
+# Command 'ask': search, answer from the passages, and show the sources.
+def run_ask(args) -> None:
+    """Retrieve passages, answer from them, and print the file and lines underneath."""
+    client = gemini_client(args.model)
+    index = vector_index.open_index(vector_index.connect())
+    hits = vector_index.search_by_meaning(
+        index, args.question, namespace(args), args.top_k
+    )
+    print(answer.answer_question(client, args.question, hits))
+    print("\nSources:")
+    print(answer.render_sources(hits))
+
+
 # Command 'evaluate': measure recall at 5 on the labelled questions.
 def run_evaluate(args) -> None:
     """Recall at 5 on the labelled questions: did the right file, and the answer, come back?"""
@@ -172,6 +185,9 @@ def main() -> None:
     find = commands.add_parser("search")
     find.add_argument("question")
     find.set_defaults(run=run_search)
+    reply = commands.add_parser("ask")
+    reply.add_argument("question")
+    reply.set_defaults(run=run_ask)
     score = commands.add_parser("evaluate")
     score.add_argument(
         "--questions", default=str(PROJECT_ROOT / "questions.jsonl")
