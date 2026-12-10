@@ -2,6 +2,7 @@
 """The command line: python -m askmyrepo_project <command>."""
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -115,17 +116,23 @@ def run_search(args) -> None:
         )
 
 
-# Command 'ask': search, answer from the passages, and show the sources.
+# Command 'ask': search, answer under the contract, and print each claim.
 def run_ask(args) -> None:
-    """Retrieve passages, answer from them, and print the file and lines underneath."""
+    """Retrieve passages and print each claim with its file and lines, or a refusal."""
     client = gemini_client(args.model)
     index = vector_index.open_index(vector_index.connect())
     hits = vector_index.search_by_meaning(
         index, args.question, namespace(args), args.top_k
     )
-    print(answer.answer_question(client, args.question, hits))
-    print("\nSources:")
-    print(answer.render_sources(hits))
+    try:
+        result, usage = answer.answer_question(client, args.question, hits)
+    except answer.ContractBroken as exc:
+        sys.exit(f"The answer broke the contract: {exc}")
+    print(answer.render(result, hits))
+    print(
+        f"\n({usage.input_tokens:,} tokens in, {usage.output_tokens:,} out, "
+        f"${cost_usd(client.model, usage):.5f})"
+    )
 
 
 # Command 'evaluate': measure recall at 5 on the labelled questions.
