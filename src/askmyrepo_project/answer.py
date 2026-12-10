@@ -9,11 +9,13 @@ Use only the numbered passages you are given. After each statement, give the num
 passage it comes from in square brackets, for example [2]. Keep the answer short."""
 
 
-# Number each passage, e.g. [1], [2], so the answer can point at it.
+# Number each passage, e.g. [1], [2], and say which version it is from.
 def label_passages(hits: list[Hit]) -> str:
-    """Number each passage and say where it comes from, so the answer can point at it."""
+    """Number each passage and say where it comes from, so a claim can point at it."""
     return "\n\n".join(
-        f"[{n}] {hit.location}\n{hit.text}"
+        f"[{n}] {hit.location}"
+        + (f" (version {hit.version})" if hit.version else "")
+        + f"\n{hit.text}"
         for n, hit in enumerate(hits, start=1)
     )
 
@@ -40,11 +42,12 @@ def answer_question(
     return reply.text.strip()
 
 
-# List where each numbered passage came from, to print under the answer.
+# List where each numbered passage came from (all of them, cited or not).
 def render_sources(hits: list[Hit]) -> str:
-    """The file and lines of every passage, printed under the answer."""
+    """The file and lines of every passage that was given to the model."""
     return "\n".join(
         f"[{n}] {hit.location}"
         + (f"  ({hit.symbol})" if hit.symbol else "")
+        + (f"  [version {hit.version}]" if hit.version else "")
         for n, hit in enumerate(hits, start=1)
     )
