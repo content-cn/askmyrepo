@@ -135,11 +135,60 @@ def run_ask(args) -> None:
     )
 
 
-# Command 'evaluate': measure recall at 5 on the labelled questions.
+# Command 'evaluate --answers': the answer rate and the refusal rate together.
+def run_answer_evaluation(args, questions: list[dict]) -> None:
+    """Answer every question; report the answer rate and the refusal rate together."""
+    client = evaluate.CachedClient(gemini_client(args.model))
+    index = vector_index.open_index(vector_index.connect())
+    respond = evaluate.pipeline_responder(
+        lambda q: vector_index.search_by_meaning(
+            index, q, namespace(args), args.top_k
+        ),
+        lambda q, hits: answer.answer_question(client, q, hits),
+    )
+    result = evaluate.measure_answers(questions, respond)
+    result.update(
+        model=args.model,
+        chunking=namespace(args),
+        new_model_calls=client.calls,
+    )
+    for row in result["rows"]:
+        outcome = {True: "answered", False: "refused "}.get(
+            row["answered"], "BROKEN  "
+        )
+        expected = "" if row["answerable"] else "  (no answer exists)"
+        stale = (
+            "  (cites an older version)"
+            if any(not c["latest"] for c in row["claims"])
+            else ""
+        )
+        print(f"{row['id']}  {outcome}  {row['question']}{expected}{stale}")
+    print(
+        f"\nAnswer rate (answerable questions answered): {result['answer_rate']}"
+    )
+    print(
+        f"Refusal rate (no-answer questions refused): {result['refusal_rate']}"
+    )
+    print(f"Answers citing an older version: {result['old_version_answers']}")
+    print(
+        f"Contract broken: {result['contract_broken']}; new model calls: "
+        f"{client.calls}; cost "
+        f"${cost_usd(args.model, evaluate.Usage(**result['usage'])):.4f}"
+    )
+    print(
+        f"Saved {evaluate.save_run(result, f'answers-{namespace(args)}')}"
+    )
+
+
+# Command 'evaluate': recall at 5, or with --answers, the two rates.
 def run_evaluate(args) -> None:
     """Recall at 5 on the labelled questions: did the right file, and the answer, come back?"""
-    index = vector_index.open_index(vector_index.connect())
     questions = evaluate.load_questions(Path(args.questions))
+    if args.answers:
+        return run_answer_evaluation(args, questions)
+    # recall needs an answer to find
+    questions = [q for q in questions if q.get("answerable", True)]
+    index = vector_index.open_index(vector_index.connect())
     result = evaluate.measure_recall(
         questions,
         lambda q: vector_index.search_by_meaning(
@@ -198,6 +247,11 @@ def main() -> None:
     score = commands.add_parser("evaluate")
     score.add_argument(
         "--questions", default=str(PROJECT_ROOT / "questions.jsonl")
+    )
+    score.add_argument(
+        "--answers",
+        action="store_true",
+        help="answer and refusal rates instead of recall (calls the model)",
     )
     score.set_defaults(run=run_evaluate)
     args = parser.parse_args()

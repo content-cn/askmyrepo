@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from askmyrepo_project.config import RUNS_DIR
+from askmyrepo_project.answer import ContractBroken
 from askmyrepo_project.llm import Message, ModelReply, Usage
 from askmyrepo_project.vector_index import Hit
 
@@ -188,3 +189,85 @@ class CachedClient:
     def count_tokens(self, history) -> int:
         """Not cached."""
         return self.client.count_tokens(history)
+
+
+# Join search and answer into one respond(question) for measure_answers.
+def pipeline_responder(search, answer_fn):
+    """respond(question) for the pipeline: search, then answer from the passages."""
+
+    def respond(question: str) -> dict:
+        """Answer one question and describe its sources."""
+        hits = search(question)
+        answer, usage = answer_fn(question, hits)
+        return {
+            "answer": answer,
+            "usage": usage,
+            "sources": [
+                {
+                    "location": h.location,
+                    "version": h.version,
+                    "latest": h.latest,
+                    "text": h.text,
+                }
+                for h in hits
+            ],
+        }
+
+    return respond
+
+
+# Answer every question; count answers on answerable ones and refusals on the rest.
+def measure_answers(questions: list[dict], respond) -> dict:
+    """Answer every question; count answers on answerable ones and refusals on the rest.
+
+    respond(question) returns {"answer", "usage", "sources"}, or raises ContractBroken.
+    """
+    rows, usage = [], Usage()
+    for q in questions:
+        row = {
+            "id": q["id"],
+            "question": q["question"],
+            "answerable": q["answerable"],
+        }
+        try:
+            response = respond(q["question"])
+            answer, sources = response["answer"], response["sources"]
+            usage.add(response["usage"])
+            row.update(
+                answered=answer.answered,
+                refusal=answer.refusal,
+                contract="kept",
+                claims=[
+                    {
+                        "statement": c.statement,
+                        "source": c.passage,
+                        "where": sources[c.passage - 1].get("location"),
+                        "version": sources[c.passage - 1].get("version"),
+                        "latest": sources[c.passage - 1].get("latest", True),
+                    }
+                    for c in answer.claims
+                ],
+                sources=sources,
+            )
+        except ContractBroken as exc:
+            row.update(
+                answered=None,
+                contract=f"broken: {exc}",
+                claims=[],
+                sources=[],
+            )
+        rows.append(row)
+    answerable = [r for r in rows if r["answerable"]]
+    unanswerable = [r for r in rows if not r["answerable"]]
+    return {
+        "kind": "answers",
+        "answer_rate": f"{sum(r['answered'] is True for r in answerable)}/{len(answerable)}",
+        "refusal_rate": f"{sum(r['answered'] is False for r in unanswerable)}/{len(unanswerable)}",
+        "contract_broken": sum(r["contract"] != "kept" for r in rows),
+        # Kept the contract, but a claim rests on an older release.
+        "old_version_answers": sum(
+            any(not c["latest"] for c in r["claims"]) for r in rows
+        ),
+        "usage": asdict(usage),
+        "rows": rows,
+    }
