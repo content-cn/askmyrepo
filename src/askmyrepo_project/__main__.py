@@ -17,7 +17,13 @@ from askmyrepo_project.embedder import embed_documents
 from askmyrepo_project.llm import GeminiClient, cost_usd
 from askmyrepo_project.manifest import list_corpus_files
 
-NAMESPACE = "files"  # whole files, one vector each
+
+# Each way of cutting gets its own namespace in the index.
+def namespace(args) -> str:
+    """One Pinecone namespace per way of cutting: files, syntax, or fixed-<window>-<overlap>."""
+    if args.chunking == "fixed":
+        return f"fixed-{args.window}-{args.overlap}"
+    return args.chunking
 
 
 # Build the Gemini client, or say clearly that the key is missing.
@@ -61,37 +67,52 @@ def run_baseline(args) -> None:
     )
 
 
-# Command 'index': embed every file and upload the vectors to Pinecone.
+# Command 'index': cut the files, embed the chunks and upload them.
 def run_index(args) -> None:
-    """Read the manifest, embed every file with Gemini and upload, replacing what was there."""
+    """Read the manifest, chunk, embed with Gemini and upload, replacing what was there."""
     started = time.perf_counter()
-    chunks = chunk_files(list_corpus_files(Path(args.corpus)))
+    files = list_corpus_files(Path(args.corpus))
+    chunks = chunk_files(
+        files, args.chunking, args.window, args.overlap
+    )
+    largest = max(chunks, key=lambda chunk: len(chunk.text))
+    print(
+        f"{len(files)} files -> {len(chunks)} chunks"
+        f" ({namespace(args)}); largest:"
+        f" {largest.repo}/{largest.path} lines"
+        f" {largest.start_line}-{largest.end_line},"
+        f" {len(largest.text):,} characters"
+    )
     vectors = embed_documents([chunk.text for chunk in chunks])
     embedded = time.perf_counter()
     print(
-        f"{len(chunks)} files embedded with {EMBEDDING_MODEL} in"
-        f" {embedded - started:.1f} s"
+        f"{len(chunks)} chunks embedded with {EMBEDDING_MODEL}"
+        f" in {embedded - started:.1f} s"
     )
     index = vector_index.open_index(vector_index.connect())
-    vector_index.clear_namespace(index, NAMESPACE)
-    vector_index.upload(index, chunks, vectors, NAMESPACE)
+    vector_index.clear_namespace(index, namespace(args))
+    vector_index.upload(index, chunks, vectors, namespace(args))
     vector_index.wait_until_searchable(
-        index, NAMESPACE, len(chunks)
+        index, namespace(args), len(chunks)
     )
     print(
-        f"Uploaded to Pinecone index '{vector_index.INDEX_NAME}' in"
+        f"Uploaded to Pinecone index '{vector_index.INDEX_NAME}',"
+        f" namespace '{namespace(args)}', in"
         f" {time.perf_counter() - embedded:.1f} s"
     )
 
 
-# Command 'search': print the files closest in meaning to the question.
+# Command 'search': print the passages closest in meaning to the question.
 def run_search(args) -> None:
     """Print the closest passages with their scores."""
     index = vector_index.open_index(vector_index.connect())
     for hit in vector_index.search_by_meaning(
-        index, args.question, NAMESPACE, args.top_k
+        index, args.question, namespace(args), args.top_k
     ):
-        print(f"{hit.score:.4f}  {hit.location}")
+        print(
+            f"{hit.score:.4f}  {hit.location}"
+            + (f"  ({hit.symbol})" if hit.symbol else "")
+        )
 
 
 # Command 'evaluate': measure recall at 5 on the labelled questions.
@@ -102,7 +123,7 @@ def run_evaluate(args) -> None:
     result = evaluate.measure_recall(
         questions,
         lambda q: vector_index.search_by_meaning(
-            index, q, NAMESPACE, args.top_k
+            index, q, namespace(args), args.top_k
         ),
         args.top_k,
     )
@@ -115,7 +136,9 @@ def run_evaluate(args) -> None:
         f"\nRecall at {args.top_k}:"
         f" {result['hits']}/{result['questions']}"
     )
-    print(f"Saved {evaluate.save_run(result, 'recall-files')}")
+    print(
+        f"Saved {evaluate.save_run(result, 'recall-' + namespace(args))}"
+    )
 
 
 # Read the command typed at the terminal, then run it.
@@ -126,6 +149,16 @@ def main() -> None:
         "--corpus", default=str(PROJECT_ROOT / "corpus.toml")
     )
     parser.add_argument("--model", default=MODEL_NAME)
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--chunking", choices=["files", "syntax", "fixed"], default="syntax"
+    )
+    parser.add_argument(
+        "--window", type=int, default=60, help="lines per chunk (fixed)"
+    )
+    parser.add_argument(
+        "--overlap", type=int, default=0, help="lines repeated (fixed)"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("files").set_defaults(run=run_files)
     ask = commands.add_parser("baseline")
@@ -134,13 +167,11 @@ def main() -> None:
     commands.add_parser("index").set_defaults(run=run_index)
     find = commands.add_parser("search")
     find.add_argument("question")
-    find.add_argument("--top-k", type=int, default=5)
     find.set_defaults(run=run_search)
     score = commands.add_parser("evaluate")
     score.add_argument(
         "--questions", default=str(PROJECT_ROOT / "questions.jsonl")
     )
-    score.add_argument("--top-k", type=int, default=5)
     score.set_defaults(run=run_evaluate)
     args = parser.parse_args()
     args.run(args)
