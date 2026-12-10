@@ -8,6 +8,12 @@
 [[repository]]
 name = "shoplite"
 path = "shoplite"
+# two releases, newest first: answers should come from 2.0, but 1.1 is still
+# in the corpus, the way old releases are in a real one
+versions = [
+    { ref = "main", version = "2.0" },
+    { ref = "v1.1", version = "1.1" },
+]
 include = [
     "**/*.py",   # the application, the migrations (the schema's history) and scripts
     "**/*.md",   # README, CHANGELOG and the docs
@@ -23,5 +29,6 @@ exclude = [
 [[repository]]
 name = "shoplite-warehouse"
 path = "shoplite-warehouse"
+versions = [{ ref = "main", version = "1.0" }]
 include = ["**/*.py", "**/*.md"]
 exclude = ["tests/**"]

@@ -50,12 +50,12 @@ def git(repo_dir: Path, *args: str) -> str:
     ).stdout
 
 
-# List every file git tracks in the repo.
-def tracked_files(repo_dir: Path) -> list[str]:
-    """Every file Git tracks in the checked-out commit, sorted."""
+# List every file git tracks at one version (a branch, tag or commit).
+def tracked_files(repo_dir: Path, ref: str = "HEAD") -> list[str]:
+    """Every file Git tracks at this ref (a branch, tag or commit), sorted."""
     return sorted(
         git(
-            repo_dir, "ls-tree", "-r", "--name-only", "HEAD"
+            repo_dir, "ls-tree", "-r", "--name-only", ref
         ).splitlines()
     )
 
@@ -105,31 +105,47 @@ class CorpusFile:
     language: str  # python, markdown, sql, json, toml or text
     # the last commit that changed the file (short hash)
     commit: str
-    text: str  # the file's contents, as committed
+    text: str  # the file's contents at that version
+    version: str = ""  # the release it belongs to, e.g. "2.0"
+    # True for the newest version listed for its repository
+    latest: bool = True
 
 
-# Get the short hash of the last commit that changed a file.
-def last_commit(repo_dir: Path, path: str) -> str:
-    """The short hash of the last commit that changed this file."""
+# Get the short hash of the last commit, up to that version, that changed a file.
+def last_commit(repo_dir: Path, path: str, ref: str = "HEAD") -> str:
+    """The short hash of the last commit up to ref that changed this file."""
     return git(
-        repo_dir, "log", "-1", "--format=%h", "--", path
+        repo_dir, "log", "-1", "--format=%h", ref, "--", path
     ).strip()
 
 
-# Turn the selected paths into files: language, last commit and text.
+# Turn the selected paths of every listed version into files.
 def list_corpus_files(manifest_path: Path) -> list[CorpusFile]:
-    """Apply the manifest: every included, not excluded, tracked file of every repository."""
-    repo_dirs = {
-        repo["name"]: (manifest_path.parent / repo["path"]).resolve()
-        for repo in load_manifest(manifest_path)
-    }
-    return [
-        CorpusFile(
-            name,
-            path,
-            LANGUAGES.get(Path(path).suffix, "text"),
-            last_commit(repo_dirs[name], path),
-            git(repo_dirs[name], "show", f"HEAD:{path}"),
-        )
-        for name, path in list_corpus_paths(manifest_path)
-    ]
+    """Apply the manifest: every included, not excluded file of every repository and version."""
+    files = []
+    for repo in load_manifest(manifest_path):
+        repo_dir = (manifest_path.parent / repo["path"]).resolve()
+        if not (repo_dir / ".git").exists():
+            raise FileNotFoundError(
+                f"{repo['name']}: no Git repository at {repo_dir}"
+            )
+        # The first version listed is the newest. No list means the
+        # checked-out commit.
+        versions = repo.get("versions", [{"ref": "HEAD", "version": ""}])
+        for n, release in enumerate(versions):
+            ref = release["ref"]
+            for path in tracked_files(repo_dir, ref):
+                excluded = matches_any(path, repo.get("exclude", []))
+                if matches_any(path, repo["include"]) and not excluded:
+                    files.append(
+                        CorpusFile(
+                            repo["name"],
+                            path,
+                            LANGUAGES.get(Path(path).suffix, "text"),
+                            last_commit(repo_dir, path, ref),
+                            git(repo_dir, "show", f"{ref}:{path}"),
+                            release["version"],
+                            latest=(n == 0),
+                        )
+                    )
+    return files
