@@ -2,12 +2,22 @@
 """The command line: python -m askmyrepo_project <command>."""
 
 import argparse
+import time
 from pathlib import Path
 
-from askmyrepo_project import baseline
-from askmyrepo_project.config import API_KEY, MODEL_NAME, PROJECT_ROOT
+from askmyrepo_project import baseline, vector_index
+from askmyrepo_project.chunker import chunk_files
+from askmyrepo_project.config import (
+    API_KEY,
+    EMBEDDING_MODEL,
+    MODEL_NAME,
+    PROJECT_ROOT,
+)
+from askmyrepo_project.embedder import embed_documents
 from askmyrepo_project.llm import GeminiClient, cost_usd
 from askmyrepo_project.manifest import list_corpus_files
+
+NAMESPACE = "files"  # whole files, one vector each
 
 
 # Build the Gemini client, or say clearly that the key is missing.
@@ -51,6 +61,39 @@ def run_baseline(args) -> None:
     )
 
 
+# Command 'index': embed every file and upload the vectors to Pinecone.
+def run_index(args) -> None:
+    """Read the manifest, embed every file with Gemini and upload, replacing what was there."""
+    started = time.perf_counter()
+    chunks = chunk_files(list_corpus_files(Path(args.corpus)))
+    vectors = embed_documents([chunk.text for chunk in chunks])
+    embedded = time.perf_counter()
+    print(
+        f"{len(chunks)} files embedded with {EMBEDDING_MODEL} in"
+        f" {embedded - started:.1f} s"
+    )
+    index = vector_index.open_index(vector_index.connect())
+    vector_index.clear_namespace(index, NAMESPACE)
+    vector_index.upload(index, chunks, vectors, NAMESPACE)
+    vector_index.wait_until_searchable(
+        index, NAMESPACE, len(chunks)
+    )
+    print(
+        f"Uploaded to Pinecone index '{vector_index.INDEX_NAME}' in"
+        f" {time.perf_counter() - embedded:.1f} s"
+    )
+
+
+# Command 'search': print the files closest in meaning to the question.
+def run_search(args) -> None:
+    """Print the closest passages with their scores."""
+    index = vector_index.open_index(vector_index.connect())
+    for hit in vector_index.search_by_meaning(
+        index, args.question, NAMESPACE, args.top_k
+    ):
+        print(f"{hit.score:.4f}  {hit.location}")
+
+
 # Read the command typed at the terminal, then run it.
 def main() -> None:
     """Parse the command line and call the command."""
@@ -64,6 +107,11 @@ def main() -> None:
     ask = commands.add_parser("baseline")
     ask.add_argument("question")
     ask.set_defaults(run=run_baseline)
+    commands.add_parser("index").set_defaults(run=run_index)
+    find = commands.add_parser("search")
+    find.add_argument("question")
+    find.add_argument("--top-k", type=int, default=5)
+    find.set_defaults(run=run_search)
     args = parser.parse_args()
     args.run(args)
 
