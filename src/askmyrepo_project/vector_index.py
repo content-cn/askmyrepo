@@ -135,13 +135,20 @@ class Hit:
 
 # Embed the question and return the closest passages, best first.
 def search_by_meaning(
-    index, question: str, namespace: str, top_k: int = 5
+    index,
+    question: str,
+    namespace: str,
+    top_k: int = 5,
+    metadata_filter: dict | None = None,
 ) -> list[Hit]:
-    """The top_k passages closest in meaning to the question, best first."""
+    """The top_k passages closest in meaning to the question, best first. metadata_filter, in
+    Pinecone's filter language (see search.pinecone_filter), narrows them first.
+    """
     result = index.query(
         vector=embed_question(question),
         top_k=top_k,
         namespace=namespace,
+        filter=metadata_filter,
         include_metadata=True,
     )
     return [
