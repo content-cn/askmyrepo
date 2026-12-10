@@ -10,3 +10,4 @@ ruff
 pinecone
 tree-sitter==0.26.1
 tree-sitter-language-pack==1.25.2
+bm25s==0.3.16
