@@ -19,3 +19,17 @@ module has to beat.
 
 Whole files are big targets, and an exact code fell through. Meaning finds
 the topic of a question, not an exact string.
+
+## S3: chunks on syntax, five ways compared, and version one
+
+| Chunking | Chunks | Right file in the top 5 | Answer in a chunk | Characters sent (mean) |
+|---|---|---|---|---|
+| Whole files | 68 | 10/10 | 10/10 | 12,988 |
+| On syntax (functions, classes, headings) | 313 | 10/10 | 10/10 | 4,585 |
+| Fixed, 20 lines | 233 | 10/10 | 9/10 | 3,925 |
+| Fixed, 40 lines | 134 | 9/10 | 9/10 | 7,015 |
+| Fixed, 80 lines with 20 overlapping | 87 | 10/10 | 10/10 | 12,555 |
+
+A generated, minified `docs/openapi.json` (70 files, 315 chunks) added one 14,247-character chunk and more embedding time; on these ten questions it changed nothing else. It is left out of the corpus list (`corpus.toml`), where the fix belongs.
+
+Version one (`ask`): the closest five chunks go into one prompt, and the answer is printed with the file and lines of every chunk underneath.
