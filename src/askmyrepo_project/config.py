@@ -13,6 +13,14 @@ load_dotenv()
 API_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL_NAME = "gemini-3.5-flash-lite"
 
+# The embedding model, called with the same key: nothing to download and
+# nothing to run on the laptop. It returns 3,072 numbers unless asked for
+# fewer; 768 keeps the index small, and at that size the vectors come back
+# with length 1. The Pinecone index's dimension must match
+# EMBEDDING_DIMENSIONS.
+EMBEDDING_MODEL = "gemini-embedding-2"
+EMBEDDING_DIMENSIONS = 768
+
 # NEW: when a model call fails. Only 408 (timeout) and 5xx
 # (server trouble) are tried again. 400 and 429 are not listed.
 RETRY_STATUS_CODES = [408, 500, 502, 503, 504]
