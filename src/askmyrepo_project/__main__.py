@@ -5,7 +5,7 @@ import argparse
 import time
 from pathlib import Path
 
-from askmyrepo_project import baseline, vector_index
+from askmyrepo_project import baseline, evaluate, vector_index
 from askmyrepo_project.chunker import chunk_files
 from askmyrepo_project.config import (
     API_KEY,
@@ -94,6 +94,30 @@ def run_search(args) -> None:
         print(f"{hit.score:.4f}  {hit.location}")
 
 
+# Command 'evaluate': measure recall at 5 on the labelled questions.
+def run_evaluate(args) -> None:
+    """Recall at 5 on the labelled questions: did a file that answers come back?"""
+    index = vector_index.open_index(vector_index.connect())
+    questions = evaluate.load_questions(Path(args.questions))
+    result = evaluate.measure_recall(
+        questions,
+        lambda q: vector_index.search_by_meaning(
+            index, q, NAMESPACE, args.top_k
+        ),
+        args.top_k,
+    )
+    for row in result["rows"]:
+        print(
+            f"{row['id']}  {'hit ' if row['hit'] else 'MISS'} "
+            f" {row['question']}"
+        )
+    print(
+        f"\nRecall at {args.top_k}:"
+        f" {result['hits']}/{result['questions']}"
+    )
+    print(f"Saved {evaluate.save_run(result, 'recall-files')}")
+
+
 # Read the command typed at the terminal, then run it.
 def main() -> None:
     """Parse the command line and call the command."""
@@ -112,6 +136,12 @@ def main() -> None:
     find.add_argument("question")
     find.add_argument("--top-k", type=int, default=5)
     find.set_defaults(run=run_search)
+    score = commands.add_parser("evaluate")
+    score.add_argument(
+        "--questions", default=str(PROJECT_ROOT / "questions.jsonl")
+    )
+    score.add_argument("--top-k", type=int, default=5)
+    score.set_defaults(run=run_evaluate)
     args = parser.parse_args()
     args.run(args)
 
