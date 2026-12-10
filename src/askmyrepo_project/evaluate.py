@@ -2,6 +2,7 @@
 """Measure search quality: did a right file come back in the top 5 for each labelled question?"""
 
 import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,38 @@ def is_hit(hits: list[Hit], sources: list[dict]) -> bool:
     return any((hit.repo, hit.path) in wanted for hit in hits)
 
 
+# True if the text defines the named function or class.
+def defines(text: str, symbol: str) -> bool:
+    """True if the text defines the function or class (for "Class.method", the method)."""
+    name = re.escape(symbol.split(".")[-1])
+    return (
+        re.search(
+            rf"^\s*(async\s+)?(def|class)\s+{name}\b",
+            text,
+            re.MULTILINE,
+        )
+        is not None
+    )
+
+
+# True if a returned passage holds the actual answer, not just the right file.
+def is_answer_hit(hits: list[Hit], sources: list[dict]) -> bool:
+    """True if a returned passage holds what answers: the named function or class of a source,
+    or, for a source with no symbol (docs, SQL), any passage of that file.
+    """
+    for source in sources:
+        for hit in hits:
+            if (hit.repo, hit.path) == (
+                source["repo"],
+                source["path"],
+            ):
+                if "symbol" not in source or defines(
+                    hit.text, source["symbol"]
+                ):
+                    return True
+    return False
+
+
 # Search every question and count how many found a right file.
 def measure_recall(
     questions: list[dict], search, top_k: int = 5
@@ -43,6 +76,8 @@ def measure_recall(
                 "id": q["id"],
                 "question": q["question"],
                 "hit": is_hit(hits, q["sources"]),
+                "answer_hit": is_answer_hit(hits, q["sources"]),
+                "characters": sum(len(h.text) for h in hits),
                 "seconds": round(time.perf_counter() - started, 3),
                 "returned": [
                     {
@@ -55,11 +90,17 @@ def measure_recall(
             }
         )
     hits_count = sum(row["hit"] for row in rows)
+    answer_hits = sum(row["answer_hit"] for row in rows)
+    characters = [row["characters"] for row in rows]
     return {
         "top_k": top_k,
         "questions": len(rows),
         "hits": hits_count,
+        "answer_hits": answer_hits,
         "recall": round(hits_count / len(rows), 3) if rows else 0.0,
+        "characters_mean": (
+            round(sum(characters) / len(characters)) if rows else 0
+        ),
         "rows": rows,
     }
 

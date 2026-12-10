@@ -117,7 +117,7 @@ def run_search(args) -> None:
 
 # Command 'evaluate': measure recall at 5 on the labelled questions.
 def run_evaluate(args) -> None:
-    """Recall at 5 on the labelled questions: did a file that answers come back?"""
+    """Recall at 5 on the labelled questions: did the right file, and the answer, come back?"""
     index = vector_index.open_index(vector_index.connect())
     questions = evaluate.load_questions(Path(args.questions))
     result = evaluate.measure_recall(
@@ -127,14 +127,18 @@ def run_evaluate(args) -> None:
         ),
         args.top_k,
     )
+    result["chunking"] = namespace(args)
     for row in result["rows"]:
         print(
-            f"{row['id']}  {'hit ' if row['hit'] else 'MISS'} "
-            f" {row['question']}"
+            f"{row['id']}  file {'hit ' if row['hit'] else 'MISS'}  "
+            f"answer {'hit ' if row['answer_hit'] else 'MISS'}  "
+            f"{row['question']}"
         )
     print(
-        f"\nRecall at {args.top_k}:"
-        f" {result['hits']}/{result['questions']}"
+        f"\n{namespace(args)}: right file in the top {args.top_k}: "
+        f"{result['hits']}/{result['questions']}; answer in a passage: "
+        f"{result['answer_hits']}/{result['questions']}; "
+        f"{result['characters_mean']:,} characters sent on average"
     )
     print(
         f"Saved {evaluate.save_run(result, 'recall-' + namespace(args))}"
