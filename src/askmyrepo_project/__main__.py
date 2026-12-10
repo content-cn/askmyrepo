@@ -23,6 +23,7 @@ from askmyrepo_project.config import (
 from askmyrepo_project.embedder import embed_documents
 from askmyrepo_project.llm import GeminiClient, cost_usd
 from askmyrepo_project.manifest import list_corpus_files
+from askmyrepo_project.search import CANDIDATES, SETUPS, Searcher
 
 
 # Each way of cutting gets its own namespace in the index.
@@ -74,6 +75,16 @@ def run_baseline(args) -> None:
     )
 
 
+# Open both searches over the same chunks: Pinecone and the keyword index.
+def make_searcher(args) -> Searcher:
+    """The vector index and the keyword index, ready to search."""
+    return Searcher(
+        vector_index.open_index(vector_index.connect()),
+        keyword_index.KeywordIndex(namespace(args)),
+        namespace(args),
+    )
+
+
 # Command 'index': cut the files, embed the chunks and upload them.
 def run_index(args) -> None:
     """Read the manifest, chunk, embed with Gemini and upload, replacing what was there."""
@@ -113,13 +124,16 @@ def run_index(args) -> None:
     )
 
 
-# Command 'search': print the passages closest in meaning to the question.
+# Command 'search': print the best passages for the chosen setup.
 def run_search(args) -> None:
-    """Print the closest passages with their scores."""
-    index = vector_index.open_index(vector_index.connect())
-    for hit in vector_index.search_by_meaning(
-        index, args.question, namespace(args), args.top_k
-    ):
+    """Print the best passages with their scores (cosine for meaning, fused rank for fused)."""
+    hits = make_searcher(args).search(
+        args.question,
+        args.setup,
+        top_k=args.top_k,
+        candidates=args.candidates,
+    )
+    for hit in hits:
         print(
             f"{hit.score:.4f}  {hit.location}"
             + (f"  ({hit.symbol})" if hit.symbol else "")
@@ -130,9 +144,11 @@ def run_search(args) -> None:
 def run_ask(args) -> None:
     """Retrieve passages and print each claim with its file and lines, or a refusal."""
     client = gemini_client(args.model)
-    index = vector_index.open_index(vector_index.connect())
-    hits = vector_index.search_by_meaning(
-        index, args.question, namespace(args), args.top_k
+    hits = make_searcher(args).search(
+        args.question,
+        args.setup,
+        top_k=args.top_k,
+        candidates=args.candidates,
     )
     try:
         result, usage = answer.answer_question(client, args.question, hits)
@@ -146,13 +162,14 @@ def run_ask(args) -> None:
 
 
 # Command 'evaluate --answers': the answer rate and the refusal rate together.
-def run_answer_evaluation(args, questions: list[dict]) -> None:
+def run_answer_evaluation(
+    args, searcher: Searcher, questions: list[dict]
+) -> None:
     """Answer every question; report the answer rate and the refusal rate together."""
     client = evaluate.CachedClient(gemini_client(args.model))
-    index = vector_index.open_index(vector_index.connect())
     respond = evaluate.pipeline_responder(
-        lambda q: vector_index.search_by_meaning(
-            index, q, namespace(args), args.top_k
+        lambda q: searcher.search(
+            q, args.setup, top_k=args.top_k, candidates=args.candidates
         ),
         lambda q, hits: answer.answer_question(client, q, hits),
     )
@@ -160,6 +177,7 @@ def run_answer_evaluation(args, questions: list[dict]) -> None:
     result.update(
         model=args.model,
         chunking=namespace(args),
+        setup=args.setup,
         new_model_calls=client.calls,
     )
     for row in result["rows"]:
@@ -186,42 +204,54 @@ def run_answer_evaluation(args, questions: list[dict]) -> None:
         f"${cost_usd(args.model, evaluate.Usage(**result['usage'])):.4f}"
     )
     print(
-        f"Saved {evaluate.save_run(result, f'answers-{namespace(args)}')}"
+        f"Saved {evaluate.save_run(result, f'answers-{namespace(args)}-{args.setup}')}"
     )
 
 
-# Command 'evaluate': recall at 5, or with --answers, the two rates.
+# Command 'evaluate': recall for one setup (or every setup, with --compare),
+# or, with --answers, the answer and refusal rates.
 def run_evaluate(args) -> None:
     """Recall at 5 on the labelled questions: did the right file, and the answer, come back?"""
+    searcher = make_searcher(args)
     questions = evaluate.load_questions(Path(args.questions))
     if args.answers:
-        return run_answer_evaluation(args, questions)
+        return run_answer_evaluation(args, searcher, questions)
     # recall needs an answer to find
     questions = [q for q in questions if q.get("answerable", True)]
-    index = vector_index.open_index(vector_index.connect())
-    result = evaluate.measure_recall(
-        questions,
-        lambda q: vector_index.search_by_meaning(
-            index, q, namespace(args), args.top_k
-        ),
-        args.top_k,
-    )
-    result["chunking"] = namespace(args)
-    for row in result["rows"]:
-        print(
-            f"{row['id']}  file {'hit ' if row['hit'] else 'MISS'}  "
-            f"answer {'hit ' if row['answer_hit'] else 'MISS'}  "
-            f"{row['question']}"
+    summary = {}
+    for setup in SETUPS if args.compare else (args.setup,):
+        result = evaluate.measure_recall(
+            questions,
+            lambda q, s=setup: searcher.search(
+                q, s, top_k=args.top_k, candidates=args.candidates
+            ),
+            args.top_k,
         )
+        result.update(chunking=namespace(args), setup=setup)
+        for row in result["rows"]:
+            print(
+                f"{setup:9} {row['id']}  "
+                f"file {'hit ' if row['hit'] else 'MISS'}  "
+                f"answer {'hit ' if row['answer_hit'] else 'MISS'}  "
+                f"{row['question']}"
+            )
+        seconds = [row["seconds"] for row in result["rows"]]
+        summary[setup] = (result, sum(seconds) / len(seconds))
+        saved = evaluate.save_run(
+            result, f"recall-{namespace(args)}-{setup}"
+        )
+        print(f"Saved {saved}\n")
     print(
-        f"\n{namespace(args)}: right file in the top {args.top_k}: "
-        f"{result['hits']}/{result['questions']}; answer in a passage: "
-        f"{result['answer_hits']}/{result['questions']}; "
-        f"{result['characters_mean']:,} characters sent on average"
+        f"{'Setup':9} Right file in the top {args.top_k}   "
+        f"Answer in a passage   Characters sent   Seconds per question"
     )
-    print(
-        f"Saved {evaluate.save_run(result, 'recall-' + namespace(args))}"
-    )
+    for setup, (result, mean) in summary.items():
+        total = result["questions"]
+        print(
+            f"{setup:9} {result['hits']:>2}/{total:<22} "
+            f"{result['answer_hits']:>2}/{total:<18} "
+            f"{result['characters_mean']:<17,} {mean:.2f}"
+        )
 
 
 # Read the command typed at the terminal, then run it.
@@ -241,6 +271,20 @@ def main() -> None:
     )
     parser.add_argument(
         "--overlap", type=int, default=0, help="lines repeated (fixed)"
+    )
+    # Measured on the 30 answerable questions, fused alone does not beat
+    # meaning yet, so the default stays "meaning".
+    parser.add_argument(
+        "--setup",
+        choices=SETUPS,
+        default="meaning",
+        help="meaning: Pinecone only; fused: meaning and keyword, fused by rank",
+    )
+    parser.add_argument(
+        "--candidates",
+        type=int,
+        default=CANDIDATES,
+        help="how many passages each search hands on to the fusion",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("files").set_defaults(run=run_files)
@@ -268,6 +312,9 @@ def main() -> None:
         "--answers",
         action="store_true",
         help="answer and refusal rates instead of recall (calls the model)",
+    )
+    score.add_argument(
+        "--compare", action="store_true", help="recall for every setup"
     )
     score.set_defaults(run=run_evaluate)
     args = parser.parse_args()
