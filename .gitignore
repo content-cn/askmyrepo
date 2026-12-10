@@ -6,3 +6,4 @@ shoplite/
 shoplite-warehouse/
 *.bundle
 runs/
+index/

@@ -6,7 +6,13 @@ import sys
 import time
 from pathlib import Path
 
-from askmyrepo_project import answer, baseline, evaluate, vector_index
+from askmyrepo_project import (
+    answer,
+    baseline,
+    evaluate,
+    keyword_index,
+    vector_index,
+)
 from askmyrepo_project.chunker import chunk_files
 from askmyrepo_project.config import (
     API_KEY,
@@ -84,6 +90,10 @@ def run_index(args) -> None:
         f" {largest.start_line}-{largest.end_line},"
         f" {len(largest.text):,} characters"
     )
+    saved = keyword_index.save_chunks(chunks, namespace(args))
+    print(f"Keyword index: saved {saved.relative_to(PROJECT_ROOT)}")
+    if args.keywords_only:
+        return
     vectors = embed_documents([chunk.text for chunk in chunks])
     embedded = time.perf_counter()
     print(
@@ -237,7 +247,13 @@ def main() -> None:
     ask = commands.add_parser("baseline")
     ask.add_argument("question")
     ask.set_defaults(run=run_baseline)
-    commands.add_parser("index").set_defaults(run=run_index)
+    keywords = commands.add_parser("index")
+    keywords.add_argument(
+        "--keywords-only",
+        action="store_true",
+        help="only save the keyword index's chunks (no embedding, no upload)",
+    )
+    keywords.set_defaults(run=run_index)
     find = commands.add_parser("search")
     find.add_argument("question")
     find.set_defaults(run=run_search)
