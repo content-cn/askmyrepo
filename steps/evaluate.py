@@ -241,13 +241,15 @@ def measure_answers(questions: list[dict], respond) -> dict:
                     {
                         "statement": c.statement,
                         "source": c.passage,
-                        "where": sources[c.passage - 1].get("location"),
+                        "where": sources[c.passage - 1].get("location")
+                        or sources[c.passage - 1].get("sql"),
                         "version": sources[c.passage - 1].get("version"),
                         "latest": sources[c.passage - 1].get("latest", True),
                     }
                     for c in answer.claims
                 ],
                 sources=sources,
+                steps=response.get("steps"),
             )
         except ContractBroken as exc:
             row.update(
