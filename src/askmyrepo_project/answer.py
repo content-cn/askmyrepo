@@ -1,6 +1,8 @@
 # answer.py
 """The answer contract: every claim carries its source, or the answer is a refusal."""
 
+import re
+
 from pydantic import BaseModel, Field, ValidationError
 
 from askmyrepo_project.llm import Message, ModelClient, Usage
@@ -92,6 +94,47 @@ def parse_answer(text: str, passage_count: int) -> Answer:
     return answer
 
 
+# A code name in a question: name(), snake_case_word or CamelCaseWord.
+CODE_NAME = re.compile(
+    r"\b([A-Za-z_]\w*)\(\)|\b([a-z]\w*_\w+)\b|\b([A-Z][a-z]+[A-Z]\w*)\b"
+)
+
+
+# The code names a question asks about.
+def names_in(question: str) -> list[str]:
+    """Code names a question asks about: name(), snake_case or CamelCase words."""
+    return [
+        next(g for g in match if g)
+        for match in CODE_NAME.findall(question)
+    ]
+
+
+# The names in the question that none of the sources mention.
+def missing_names(question: str, source_texts: list[str]) -> list[str]:
+    """The code names in the question that no source contains."""
+    everything = " ".join(source_texts).lower()
+    return [
+        name
+        for name in names_in(question)
+        if name.lower() not in everything
+    ]
+
+
+# An answer can't be about a name its sources never mention.
+def guard_names(
+    answer: Answer, question: str, source_texts: list[str]
+) -> Answer:
+    """An answer can't be about a name its sources never mention: turn it into a refusal."""
+    missing = missing_names(question, source_texts)
+    if answer.answered and missing:
+        return Answer(
+            answered=False,
+            claims=[],
+            refusal=f"The code I searched has no {', '.join(missing)}.",
+        )
+    return answer
+
+
 # Ask Gemini once for an Answer in the fixed shape (no tools, no loop).
 def answer_question(
     client: ModelClient, question: str, hits: list[Hit]
@@ -103,7 +146,8 @@ def answer_question(
         tools=[],
         output_schema=Answer,
     )
-    return parse_answer(reply.text, len(hits)), reply.usage
+    answer = parse_answer(reply.text, len(hits))
+    return guard_names(answer, question, [hit.text for hit in hits]), reply.usage
 
 
 # A path and line an editor can open; an older version isn't on disk.

@@ -8,6 +8,7 @@ from askmyrepo_project.answer import (
     Answer,
     ContractBroken,
     check_contract,
+    guard_names,
     link,
 )
 from askmyrepo_project.database import run_select
@@ -151,7 +152,11 @@ def ask_agent(
     if run.answer is None:
         raise ContractBroken(f"no answer: {run.stop_reason}")
     check_agent_answer(run.answer, sources)
-    final = run.answer
+    texts = [
+        item.text if isinstance(item, Hit) else str(item)
+        for item in sources.items
+    ]
+    final = guard_names(run.answer, question, texts)
     described = [
         {
             "location": item.location,
