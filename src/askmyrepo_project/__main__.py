@@ -300,19 +300,19 @@ def main() -> None:
     parser.add_argument(
         "--overlap", type=int, default=0, help="lines repeated (fixed)"
     )
-    # Measured on the 30 answerable questions, fused alone does not beat
-    # meaning yet, so the default stays "meaning".
+    # the default is the setup we measure in this session, fused then
+    # reranked; see the comparison below
     parser.add_argument(
         "--setup",
         choices=SETUPS,
-        default="meaning",
-        help="meaning: Pinecone only; fused: meaning and keyword, fused by rank",
+        default="reranked",
+        help="meaning: Pinecone only; fused: meaning and keyword, fused by rank; reranked: fused, then the top candidates reranked",
     )
     parser.add_argument(
         "--candidates",
         type=int,
         default=CANDIDATES,
-        help="how many passages each search hands on to the fusion",
+        help="how many passages each search hands on to fusion and reranking",
     )
     # the version filter, and two more ways to narrow a search
     parser.add_argument(
