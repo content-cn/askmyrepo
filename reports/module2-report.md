@@ -71,3 +71,23 @@ The same 514 chunks (nothing embedded again). Every search now keeps to the newe
 - **The stale answer is fixed:** "When does checkout take units out of stock?" is answered from 2.0 (`stock.commit_reservations`, `services/checkout.py:43-93`), not 1.1's `take_stock`.
 - **Answers, 40 questions, reranked:** answer rate 24/30, refusal rate 10/10, 0 broken contracts, 0 answers citing an older version; the six refused questions (Q12, Q25, Q26, Q27, Q28, Q29) are about data in the database, which code search cannot reach.
 - **The hosted reranker against a local one:** about 1 s a question against about 2.5 s (Qwen3-Reranker-0.6B on this laptop's CPU), and nothing to download.
+
+
+## S6: the agent, the judge and version two
+
+`ask` and `evaluate --answers` now use the agent: `search_code` (fused, filtered, reranked, at most four searches a question) and `query_database` (one read-only SELECT, 50 rows, 2 seconds). `--pipeline` keeps the one-search answer. 40 labelled questions.
+
+| Measure | Result |
+|---|---|
+| Answer rate, agent, before the name guard | 30/30 |
+| Refusal rate, agent, before the name guard | 10/10 (the agent refused the missing function on its own in this run) |
+| Answer rate, agent, with the guard (version two) | 29/30 |
+| Refusal rate, agent, with the guard (version two) | 10/10 |
+| Broken contracts (no answer) | before 0, version two 1 (Q27) |
+| Answers citing an older version | 0 |
+| Judge, version two: supported / answers the question / relevant sources / reference found | 0.937 / 0.962 / 0.251 / 0.897 |
+| Judge on the saved hand-labelled run: faithfulness, and disagreements with the 20 hand labels | 0.989 and 2 of 20 on the judge's word alone; 0.906 and 0 of 20 with the quote and names checks |
+
+- **A question about a missing function:** with only an instruction, the agent answered about `reserve_for_order()` (a similar function) with real citations; with the guard in code, the same question is refused: "The code I searched has no reserve_stock_for_cart."
+- **Cost:** the 40 questions cost about $0.13 to $0.16 with the agent, and judging them about $0.06.
+- **Honest notes:** a supported claim is not always a true one; relevant sources is low (0.251) because the agent can see up to 20 passages for one answer; agent results vary from run to run.
