@@ -2,9 +2,11 @@
 """The command line: python -m askmyrepo_project <command>."""
 
 import argparse
+import json
 import os
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 from askmyrepo_project import (
@@ -12,6 +14,7 @@ from askmyrepo_project import (
     answer,
     baseline,
     evaluate,
+    judge,
     keyword_index,
     vector_index,
 )
@@ -287,6 +290,87 @@ def run_answer_evaluation(
     print(f"Saved {evaluate.save_run(result, label)}")
 
 
+# Command 'judge': score a saved answer run with our own judge.
+def run_judge(args) -> None:
+    """Judge a saved answer run with our own judge and save the four measures."""
+    run = json.loads(Path(args.run_file).read_text(encoding="utf-8"))
+    keys = {
+        q["id"]: q["answer"] for q in evaluate.load_questions(Path(args.keys))
+    }
+    client = evaluate.CachedClient(gemini_client(args.model))
+    rows, usage = [], evaluate.Usage()
+    for row in run["rows"]:
+        if row["contract"] != "kept":
+            continue  # a broken answer has nothing to judge
+        scores, judgement, used = judge.judge_row(
+            client, row, keys[row["id"]], require_quote=not args.no_quote
+        )
+        usage.add(used)
+        rows.append(
+            {
+                "id": row["id"],
+                "answerable": row["answerable"],
+                **scores,
+                "judgement": judgement.model_dump(),
+            }
+        )
+        print(
+            f"{row['id']}  supported {sum(scores['claims_supported'])}/"
+            f"{len(scores['claims_supported'])}  "
+            f"answers {judgement.answers_question:6}  "
+            f"recall {judgement.reference_found}"
+        )
+    answerable = [r for r in rows if r["answerable"]]
+    result = {
+        "run_file": args.run_file,
+        "judge_model": args.model,
+        "quote_required": not args.no_quote,
+        "all_questions": judge.summarise(rows),
+        "answerable_only": judge.summarise(answerable),
+        "usage": asdict(usage),
+        "new_model_calls": client.calls,
+        "rows": rows,
+    }
+    labelled = (
+        json.loads(Path(args.hand_labels).read_text(encoding="utf-8"))
+        if args.hand_labels
+        else None
+    )
+    if (
+        labelled
+        and Path(labelled.get("answer_run", "")).name
+        != Path(args.run_file).name
+    ):
+        print(
+            f"Hand check skipped: the labels are for"
+            f" {labelled.get('answer_run')}, not {args.run_file}"
+            " (they label that run's claims)"
+        )
+        labelled = None
+    if labelled:
+        hand = labelled["labels"]
+        judged = {
+            f"{r['id']}#{n}": ok
+            for r in rows
+            for n, ok in enumerate(r["claims_supported"], start=1)
+        }
+        result["hand_check"] = judge.disagreement(judged, hand)
+        check = result["hand_check"]
+        print(
+            f"Hand check: judge and hand labels disagree on"
+            f" {check['disagreed']} of {check['checked']} claims"
+            f" {check['which']}"
+        )
+    print(f"\nAll questions: {result['all_questions']}")
+    print(f"Answerable only: {result['answerable_only']}")
+    print(
+        f"New judge calls: {client.calls}; "
+        f"cost ${cost_usd(args.model, usage):.4f}"
+    )
+    suffix = "-no-quote" if args.no_quote else ""
+    print(f"Saved {evaluate.save_run(result, 'judged' + suffix)}")
+
+
 # Command 'evaluate': recall for one setup (or every setup, with --compare),
 # or, with --answers, the answer and refusal rates.
 def run_evaluate(args) -> None:
@@ -423,6 +507,22 @@ def main() -> None:
         "--compare", action="store_true", help="recall for every setup"
     )
     score.set_defaults(run=run_evaluate)
+    judging = commands.add_parser(
+        "judge", help="score a saved answer run with our own judge"
+    )
+    judging.add_argument("run_file", help="a runs/...-answers-*.json file")
+    judging.add_argument(
+        "--keys", required=True, help="the questions with reference answers"
+    )
+    judging.add_argument(
+        "--hand-labels", help="hand labels, to measure disagreement"
+    )
+    judging.add_argument(
+        "--no-quote",
+        action="store_true",
+        help="trust the judge's verdict without checking its quote",
+    )
+    judging.set_defaults(run=run_judge)
     args = parser.parse_args()
     args.run(args)
 

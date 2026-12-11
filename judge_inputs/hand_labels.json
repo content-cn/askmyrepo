@@ -1,0 +1,32 @@
+{
+  "about": "Hand labels for the S12 judge check: is each claim supported by the source it cites (that source only)? The first claim of Q01-Q20 in runs/2026-11-18-211729-answers-agent.json.",
+  "labelled_by": "Drafted by Claude on 2026-11-18 by reading each claim against its cited source. The Learning Architect decided on 2026-11-18 to use them as they are (\"3 - B\").",
+  "answer_run": "runs/2026-11-18-211729-answers-agent.json",
+  "labels": {
+    "Q01#1": false,
+    "Q02#1": true,
+    "Q03#1": true,
+    "Q04#1": true,
+    "Q05#1": true,
+    "Q06#1": false,
+    "Q07#1": true,
+    "Q08#1": true,
+    "Q09#1": true,
+    "Q10#1": true,
+    "Q11#1": true,
+    "Q12#1": true,
+    "Q13#1": true,
+    "Q14#1": true,
+    "Q15#1": true,
+    "Q16#1": true,
+    "Q17#1": true,
+    "Q18#1": true,
+    "Q19#1": true,
+    "Q20#1": true
+  },
+  "notes": {
+    "Q01#1": "The cited checkout.py says holds last until they expire (see stock.RESERVATION_TTL); the 15 minutes is in stock.py, which the claim doesn't cite.",
+    "Q06#1": "The cited reserve_for_order adds ReservationEntry rows; the table name inv_reservation_ledger is not in this passage (it is in models/inventory.py).",
+    "Q03#1": "Borderline yes: hashing with PBKDF2-SHA256 and a random salt is in the passage; 'never stored in plaintext' is an inference from it."
+  }
+}
