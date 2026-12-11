@@ -85,6 +85,37 @@ def make_searcher(args) -> Searcher:
     )
 
 
+# Turn the command-line options into search filters. The newest version
+# is searched unless an older one is asked for.
+def filters_from(args) -> dict:
+    """The search filters asked for on the command line."""
+    filters = {}
+    if args.repo:
+        filters["repo"] = args.repo
+    if args.folder:
+        filters["folder"] = args.folder.strip("/")
+    if args.version:
+        filters["version"] = args.version
+    elif not args.all_versions:
+        # an older release stays out unless it is asked for
+        filters["latest"] = True
+    return filters
+
+
+# Search with the chosen setup and the command line's filters.
+def find(
+    searcher: Searcher, args, question: str, setup: str | None = None
+) -> list:
+    """The top_k passages for a question, with the filters and setup from the command line."""
+    return searcher.search(
+        question,
+        setup or args.setup,
+        filters_from(args),
+        args.top_k,
+        args.candidates,
+    )
+
+
 # Command 'index': cut the files, embed the chunks and upload them.
 def run_index(args) -> None:
     """Read the manifest, chunk, embed with Gemini and upload, replacing what was there."""
@@ -127,29 +158,27 @@ def run_index(args) -> None:
 # Command 'search': print the best passages for the chosen setup.
 def run_search(args) -> None:
     """Print the best passages with their scores (cosine for meaning, fused rank for fused)."""
-    hits = make_searcher(args).search(
-        args.question,
-        args.setup,
-        top_k=args.top_k,
-        candidates=args.candidates,
-    )
+    searcher = make_searcher(args)
+    started = time.perf_counter()
+    hits = find(searcher, args, args.question)
+    seconds = time.perf_counter() - started
     for hit in hits:
+        version = f" (v{hit.version})" if hit.version else ""
         print(
-            f"{hit.score:.4f}  {hit.location}"
+            f"{hit.score:.4f}  {hit.location}{version}"
             + (f"  ({hit.symbol})" if hit.symbol else "")
         )
+    print(
+        f"\n({args.setup}, filters {filters_from(args) or 'none'},"
+        f" {seconds:.1f} s)"
+    )
 
 
 # Command 'ask': search, answer under the contract, and print each claim.
 def run_ask(args) -> None:
     """Retrieve passages and print each claim with its file and lines, or a refusal."""
     client = gemini_client(args.model)
-    hits = make_searcher(args).search(
-        args.question,
-        args.setup,
-        top_k=args.top_k,
-        candidates=args.candidates,
-    )
+    hits = find(make_searcher(args), args, args.question)
     try:
         result, usage = answer.answer_question(client, args.question, hits)
     except answer.ContractBroken as exc:
@@ -168,9 +197,7 @@ def run_answer_evaluation(
     """Answer every question; report the answer rate and the refusal rate together."""
     client = evaluate.CachedClient(gemini_client(args.model))
     respond = evaluate.pipeline_responder(
-        lambda q: searcher.search(
-            q, args.setup, top_k=args.top_k, candidates=args.candidates
-        ),
+        lambda q: find(searcher, args, q),
         lambda q, hits: answer.answer_question(client, q, hits),
     )
     result = evaluate.measure_answers(questions, respond)
@@ -178,6 +205,7 @@ def run_answer_evaluation(
         model=args.model,
         chunking=namespace(args),
         setup=args.setup,
+        filters=filters_from(args),
         new_model_calls=client.calls,
     )
     for row in result["rows"]:
@@ -222,12 +250,12 @@ def run_evaluate(args) -> None:
     for setup in SETUPS if args.compare else (args.setup,):
         result = evaluate.measure_recall(
             questions,
-            lambda q, s=setup: searcher.search(
-                q, s, top_k=args.top_k, candidates=args.candidates
-            ),
+            lambda q, s=setup: find(searcher, args, q, s),
             args.top_k,
         )
-        result.update(chunking=namespace(args), setup=setup)
+        result.update(
+            chunking=namespace(args), setup=setup, filters=filters_from(args)
+        )
         for row in result["rows"]:
             print(
                 f"{setup:9} {row['id']}  "
@@ -285,6 +313,19 @@ def main() -> None:
         type=int,
         default=CANDIDATES,
         help="how many passages each search hands on to the fusion",
+    )
+    # the version filter, and two more ways to narrow a search
+    parser.add_argument(
+        "--all-versions",
+        action="store_true",
+        help="search every version (default: the newest of each repository)",
+    )
+    parser.add_argument("--version", help="only this version, e.g. 1.1")
+    parser.add_argument(
+        "--repo", help="only this repository, e.g. shoplite-warehouse"
+    )
+    parser.add_argument(
+        "--folder", help="only this folder, e.g. shoplite/services"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("files").set_defaults(run=run_files)
