@@ -1,13 +1,13 @@
 # search.py
-"""Both searches, fused by rank and filtered: by meaning (Pinecone) and by keyword (BM25)."""
+"""Both searches, fused by rank, filtered, then reranked: by meaning (Pinecone) and by keyword (BM25)."""
 
-from askmyrepo_project import vector_index
+from askmyrepo_project import reranker, vector_index
 from askmyrepo_project.keyword_index import KeywordIndex
 from askmyrepo_project.vector_index import Hit
 
-SETUPS = ("meaning", "fused")
+SETUPS = ("meaning", "fused", "reranked")
 RRF_K = 60  # the usual constant in reciprocal rank fusion
-# how many each search hands on to the fusion
+# how many each search hands on, and how many the reranker reads
 CANDIDATES = 20
 
 
@@ -46,7 +46,7 @@ def pinecone_filter(filters: dict) -> dict | None:
 
 
 class Searcher:
-    """Runs one of the setups: meaning only, or both searches fused."""
+    """Runs one of the three setups: meaning only, fused, or fused then reranked."""
 
     # Keep the vector index, the keyword index and the namespace.
     def __init__(self, index, keywords: KeywordIndex, namespace: str):
@@ -59,13 +59,13 @@ class Searcher:
     def search(
         self,
         question: str,
-        setup: str = "fused",
+        setup: str = "reranked",
         filters: dict | None = None,
         top_k: int = 5,
         candidates: int = CANDIDATES,
     ) -> list[Hit]:
         """The top_k passages for a question, using the chosen setup. `candidates` is how many
-        each search hands on to the fusion.
+        each search hands on, and how many the reranker reads (a short list, on purpose).
         """
         filters = filters or {}
         if setup == "meaning":
@@ -84,4 +84,7 @@ class Searcher:
             pinecone_filter(filters),
         )
         by_keyword = self.keywords.search(question, candidates, filters)
-        return fuse_by_rank(by_meaning, by_keyword)[:top_k]
+        fused = fuse_by_rank(by_meaning, by_keyword)
+        if setup == "fused":
+            return fused[:top_k]
+        return reranker.rerank_top(question, fused[:candidates], keep=top_k)
