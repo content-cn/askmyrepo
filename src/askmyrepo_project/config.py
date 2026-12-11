@@ -21,6 +21,11 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "gemini-embedding-2"
 EMBEDDING_DIMENSIONS = 768
 
+# NEW: the reranker. Pinecone hosts bge-reranker-v2-m3 and runs it with
+# the same PINECONE_API_KEY: no model to download and no laptop compute.
+# It reads the question and each passage together.
+RERANK_MODEL = "bge-reranker-v2-m3"
+
 # NEW: when a model call fails. Only 408 (timeout) and 5xx
 # (server trouble) are tried again. 400 and 429 are not listed.
 RETRY_STATUS_CODES = [408, 500, 502, 503, 504]
