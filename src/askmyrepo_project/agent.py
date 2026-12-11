@@ -10,21 +10,16 @@ from askmyrepo_project.llm import Message, ModelClient, ModelError, Usage, cost_
 from askmyrepo_project.tools import FailureInjector, Tool, run_tool
 from askmyrepo_project.tracing import Tracer  # NEW
 
-SYSTEM_PROMPT = """You are AutoDocs. You document a finished branch of a Python repository.
-Work in this order: read the diff; open any file you need to understand code the diff uses
-but does not show; fix docstrings that are missing or wrong with write_docstring; then answer.
-Rules:
-- `functions` lists every application function the diff adds OR modifies (any changed line
-  inside it), not only new ones. Skip tests and migrations.
-- Describe only behaviour you read in code. Never guess what an unread helper does.
-- could_not_determine lists, one item each: helpers the diff calls that you did not open,
-  functions with no body (`...` or `pass`), files that do not parse, and tools that failed.
-- Copy names, paths and URLs exactly as they appear in the code.
-- Ask for several tools at once when they do not depend on each other.
-- A tool result marked "error" is information. Try another way once; if it fails again,
-  record it in could_not_determine and carry on. Do not repeat a failing call.
-- Watch the budget line below. When it is nearly spent, answer with what you have.
-You are done when every changed function is in `functions` and every field is filled."""
+SYSTEM_PROMPT = """You are AskMyRepo. You answer questions about ShopLite (an online shop's code),
+its warehouse service, and ShopLite's database, using your tools:
+- search_code finds passages of code, schema and docs. Search again with other words, or for
+  the schema, if what came back doesn't answer the question.
+- query_database runs one read-only SELECT on ShopLite's SQLite database. Search the schema
+  first (models, migrations or sql/reporting_views.sql) so you use real table and column names.
+Every passage and every query result is numbered [n]. In the final answer, each claim gives
+the number of the source that supports it. If your sources don't answer the question, set
+answered to false and say what is missing; never guess.
+Watch the budget line below. When it is nearly spent, answer with what you have."""
 
 
 FAILED_ROUNDS_BEFORE_NUDGE = 2  # NEW: then tell the model to answer
@@ -45,7 +40,7 @@ class Limits:
 class RunResult:
     """How a run ended, what it produced and what it cost."""
 
-    writeup: BaseModel | None
+    answer: BaseModel | None  # CHANGED: was writeup
     stop_reason: str
     steps: int
     usage: Usage
@@ -99,7 +94,8 @@ def run_agent(client: ModelClient, goal: str, tools: list[Tool],
               failures: FailureInjector | None = None,  # NEW
               log: Callable[[str], None] = print,
               writer: ModelClient | None = None,  # NEW
-              tracer: Tracer | None = None) -> RunResult:  # NEW
+              tracer: Tracer | None = None,  # NEW
+              system: str = SYSTEM_PROMPT) -> RunResult:  # NEW: a caller may replace the instructions
     """Run the loop until it answers, or a step, token or time ceiling is reached.
 
     With a writer, the first model reads and the writer writes the final answer.
@@ -143,10 +139,10 @@ def run_agent(client: ModelClient, goal: str, tools: list[Tool],
             )
         return reply
 
-    def result(writeup, reason: str, step: int) -> RunResult:
+    def result(answer, reason: str, step: int) -> RunResult:
         """Package the run's outcome."""
         cost = sum(cost_usd(m, u) for m, u in by_model.items())  # CHANGED
-        return RunResult(writeup, reason, step, usage, cost,
+        return RunResult(answer, reason, step, usage, cost,
                          tool_calls, tool_errors, trace, by_model)
 
     for step in range(1, limits.max_steps + 1):  # CHANGED
@@ -163,8 +159,8 @@ def run_agent(client: ModelClient, goal: str, tools: list[Tool],
             return result(None, reason, step - 1)
         # CHANGED: add the budget line; a failed model call ends the run.
         try:
-            system = SYSTEM_PROMPT + budget_line(usage, limits, step, failed_rounds)
-            reply = ask(client, system, tools, step)  # CHANGED
+            instructions = system + budget_line(usage, limits, step, failed_rounds)  # CHANGED
+            reply = ask(client, instructions, tools, step)  # CHANGED
         except ModelError as exc:
             note(f"step {step} · model call failed: {exc}")
             return result(None, f"model error: {type(exc).__name__}", step)
@@ -174,7 +170,7 @@ def run_agent(client: ModelClient, goal: str, tools: list[Tool],
         if not reply.tool_calls and writer is not None:
             note(f"step {step} · reading done ({client.model}) · {tokens}")
             try:
-                reply = ask(writer, SYSTEM_PROMPT, [], step)
+                reply = ask(writer, system, [], step)
             except ModelError as exc:
                 note(f"step {step} · writer call failed: {exc}")
                 return result(None, f"model error: {type(exc).__name__}", step)

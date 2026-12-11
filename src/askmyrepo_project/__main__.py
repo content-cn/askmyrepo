@@ -2,11 +2,13 @@
 """The command line: python -m askmyrepo_project <command>."""
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
 
 from askmyrepo_project import (
+    agent_tools,
     answer,
     baseline,
     evaluate,
@@ -20,10 +22,12 @@ from askmyrepo_project.config import (
     MODEL_NAME,
     PROJECT_ROOT,
 )
+from askmyrepo_project.database import connect_read_only
 from askmyrepo_project.embedder import embed_documents
 from askmyrepo_project.llm import GeminiClient, cost_usd
 from askmyrepo_project.manifest import list_corpus_files
 from askmyrepo_project.search import CANDIDATES, SETUPS, Searcher
+from askmyrepo_project.tracing import Tracer
 
 
 # Each way of cutting gets its own namespace in the index.
@@ -174,16 +178,42 @@ def run_search(args) -> None:
     )
 
 
-# Command 'ask': search, answer under the contract, and print each claim.
+# Open ShopLite's database, read-only: the agent's second tool.
+def open_database(args):
+    """ShopLite's database, read-only."""
+    return connect_read_only(Path(args.database))
+
+
+# Command 'ask': the agent (or, with --pipeline, one search) answers.
 def run_ask(args) -> None:
-    """Retrieve passages and print each claim with its file and lines, or a refusal."""
+    """Answer with the agent (or --pipeline): each claim with its source, or a refusal."""
     client = gemini_client(args.model)
-    hits = find(make_searcher(args), args, args.question)
+    searcher = make_searcher(args)
     try:
-        result, usage = answer.answer_question(client, args.question, hits)
+        if args.pipeline:
+            hits = find(searcher, args, args.question)
+            result, usage = answer.answer_question(client, args.question, hits)
+            print(answer.render(result, hits))
+        else:
+            tracer = Tracer()  # on when the LANGFUSE_* keys are set
+            response = agent_tools.ask_agent(
+                client,
+                searcher,
+                open_database(args),
+                args.question,
+                filters_from(args),
+                tracer=tracer,
+            )
+            tracer.flush()
+            result, usage = response["answer"], response["usage"]
+            print(
+                "\n"
+                + agent_tools.render_agent_answer(
+                    result, response["source_log"]
+                )
+            )
     except answer.ContractBroken as exc:
         sys.exit(f"The answer broke the contract: {exc}")
-    print(answer.render(result, hits))
     print(
         f"\n({usage.input_tokens:,} tokens in, {usage.output_tokens:,} out, "
         f"${cost_usd(client.model, usage):.5f})"
@@ -195,18 +225,40 @@ def run_answer_evaluation(
     args, searcher: Searcher, questions: list[dict]
 ) -> None:
     """Answer every question; report the answer rate and the refusal rate together."""
-    client = evaluate.CachedClient(gemini_client(args.model))
-    respond = evaluate.pipeline_responder(
-        lambda q: find(searcher, args, q),
-        lambda q, hits: answer.answer_question(client, q, hits),
-    )
+    if args.pipeline:
+        client = evaluate.CachedClient(gemini_client(args.model))
+        respond = evaluate.pipeline_responder(
+            lambda q: find(searcher, args, q),
+            lambda q, hits: answer.answer_question(client, q, hits),
+        )
+    else:
+        client = gemini_client(args.model)
+        conn = open_database(args)
+        tracer = Tracer()  # one trace per question when the keys are set
+
+        # One agent run, quietly.
+        def respond(question: str) -> dict:
+            """One agent run, quietly."""
+            return agent_tools.ask_agent(
+                client,
+                searcher,
+                conn,
+                question,
+                filters_from(args),
+                log=lambda line: None,
+                tracer=tracer,
+            )
+
     result = evaluate.measure_answers(questions, respond)
+    if not args.pipeline:
+        tracer.flush()
     result.update(
         model=args.model,
         chunking=namespace(args),
         setup=args.setup,
         filters=filters_from(args),
-        new_model_calls=client.calls,
+        system="pipeline" if args.pipeline else "agent",
+        new_model_calls=getattr(client, "calls", None),
     )
     for row in result["rows"]:
         outcome = {True: "answered", False: "refused "}.get(
@@ -228,12 +280,11 @@ def run_answer_evaluation(
     print(f"Answers citing an older version: {result['old_version_answers']}")
     print(
         f"Contract broken: {result['contract_broken']}; new model calls: "
-        f"{client.calls}; cost "
+        f"{result['new_model_calls']}; cost "
         f"${cost_usd(args.model, evaluate.Usage(**result['usage'])):.4f}"
     )
-    print(
-        f"Saved {evaluate.save_run(result, f'answers-{namespace(args)}-{args.setup}')}"
-    )
+    label = f"answers-{result['system']}-{namespace(args)}-{args.setup}"
+    print(f"Saved {evaluate.save_run(result, label)}")
 
 
 # Command 'evaluate': recall for one setup (or every setup, with --compare),
@@ -326,6 +377,20 @@ def main() -> None:
     )
     parser.add_argument(
         "--folder", help="only this folder, e.g. shoplite/services"
+    )
+    # the agent is the default for `ask`; --pipeline is the one-search answer
+    parser.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="answer with the fixed pipeline (one search, then answer)",
+    )
+    parser.add_argument(
+        "--database",
+        default=os.environ.get(
+            "ASKMYREPO_DATABASE",
+            str(PROJECT_ROOT / "shoplite" / "instance" / "shoplite.db"),
+        ),
+        help="ShopLite's SQLite file",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("files").set_defaults(run=run_files)
