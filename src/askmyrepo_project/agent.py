@@ -18,7 +18,8 @@ its warehouse service, and ShopLite's database, using your tools:
   first (models, migrations or sql/reporting_views.sql) so you use real table and column names.
 Every passage and every query result is numbered [n]. In the final answer, each claim gives
 the number of the source that supports it. If your sources don't answer the question, set
-answered to false and say what is missing; never guess.
+answered to false and say what is missing; never guess. If the question names a function,
+class or file that your sources don't contain, say so; don't answer about something similar.
 Watch the budget line below. When it is nearly spent, answer with what you have."""
 
 
