@@ -54,3 +54,20 @@ The corpus now holds ShopLite 2.0 and 1.1 and the warehouse 1.0: 119 files and 5
 **A stale answer:** "When does checkout take units out of stock?" was answered from the 1.1 copy of `stock.py` (`take_stock`, which 2.0 no longer has), and marked `(version 1.1, not on disk)`. A version filter is needed to fix it.
 
 **The exact code `SL-ORD-409`:** by meaning, `docs/api.md` (which lists it) is third; fused, it is first. Fusion alone does not beat meaning on these questions, so the default setup stays `meaning`.
+
+
+## S5: the version filter and the reranker
+
+The same 514 chunks (nothing embedded again). Every search now keeps to the newest version of each repository (`{"latest": True}` in Pinecone and in the keyword index), and a third setup reranks the top 20 fused passages with Pinecone's hosted `bge-reranker-v2-m3`, keeping five. 30 answerable questions.
+
+| Setup (newest version only) | Right file in the top 5 | Answer in a passage | Characters sent | Seconds per question |
+|---|---|---|---|---|
+| Search by meaning | 27/30 | 22/30 | 4,341 | 0.94 |
+| Meaning and keyword, fused by rank | 25/30 | 22/30 | 4,556 | 0.84 |
+| Fused, then the top 20 reranked | 25/30 | 22/30 | 7,115 | 1.78 |
+
+- **Reranked against meaning:** finds Q01, Q07, Q11, Q29; loses Q03, Q06, Q14, Q30. **Against fusion:** finds Q05, Q19, Q28; loses Q06, Q14, Q30.
+- **The exact code `SL-ORD-409`:** by meaning, neither file that raises it is in the top five; reranked, `services/refunds.py` is first (0.74), then `docs/api.md` (0.69); the next passage scores 0.17.
+- **The stale answer is fixed:** "When does checkout take units out of stock?" is answered from 2.0 (`stock.commit_reservations`, `services/checkout.py:43-93`), not 1.1's `take_stock`.
+- **Answers, 40 questions, reranked:** answer rate 24/30, refusal rate 10/10, 0 broken contracts, 0 answers citing an older version; the six refused questions (Q12, Q25, Q26, Q27, Q28, Q29) are about data in the database, which code search cannot reach.
+- **The hosted reranker against a local one:** about 1 s a question against about 2.5 s (Qwen3-Reranker-0.6B on this laptop's CPU), and nothing to download.
